@@ -1,7 +1,7 @@
 # Folio for Windows x86-64 (MSYS2 / clang-cl safe build config).
 # Supports two CPU targets via FOLIO_CPU_ARCH:
-#   - v2 (default): baseline x86-64-v2-safe (SSE4.2/POPCNT) — runs cleanly on older laptops too (2011+).
-#   - v3:           x86-64-v3 (AVX2/FMA/BMI) — max speed on modern PCs (Haswell/2014+).
+#   - v2 (default): baseline x86-64 — runs cleanly on older laptops too (2011+).
+#   - v3:           AVX2 / x86-64-v3 — max speed on modern PCs (Haswell/2014+).
 # Optional heavy release toggles (off by default on 16GB CI runners to avoid OOM/timeouts):
 #   - FOLIO_LTO=1: enable cross-language ThinLTO
 #   - FOLIO_PGO=1: enable Profile-Guided Optimization (requires profile run)
@@ -16,26 +16,25 @@ ac_add_options --enable-update-channel=release
 export MAR_CHANNEL_ID=folio-release
 export ACCEPTED_MAR_CHANNEL_IDS=folio-release
 ac_add_options --disable-debug-symbols
-ac_add_options --disable-bootstrap
 
 # --- Windows Performance Optimizations (clang-cl & MSYS2 safe) ---
-ac_add_options --enable-optimize="-O2"
 ac_add_options --enable-rust-simd
+if [ "${FOLIO_CPU_ARCH:-v2}" = "v3" ]; then
+  ac_add_options --enable-optimize="-O2 -arch:AVX2"
+  export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64-v3"
+else
+  ac_add_options --enable-optimize="-O2"
+fi
 if [ "${FOLIO_LTO:-0}" = "1" ]; then
   ac_add_options --enable-lto=cross
 fi
 if [ "${FOLIO_PGO:-0}" = "1" ]; then
   ac_add_options MOZ_PGO=1
 fi
-if [ "${FOLIO_CPU_ARCH:-v2}" = "v3" ]; then
-  # Use -clang: prefix so clang-cl accepts -march without MSYS2 mangling /arch:AVX2
-  export CFLAGS="$CFLAGS -clang:-march=x86-64-v3"
-  export CXXFLAGS="$CXXFLAGS -clang:-march=x86-64-v3"
-  export RUSTFLAGS="$RUSTFLAGS -C target-cpu=x86-64-v3"
-fi
 
-# Linux cross-compile sysroots (skipped automatically when building natively on Windows)
+# Linux cross-compile sysroots vs native Windows bootstrap toolchains
 if [ -d "/mnt/ssd/firefox-build/win/winsysroot" ]; then
+  ac_add_options --disable-bootstrap
   ac_add_options --with-wasi-sysroot=/mnt/ssd/firefox-build/wasi/wasi-sdk-34.0-x86_64-linux/share/wasi-sysroot
   export WINSYSROOT=/mnt/ssd/firefox-build/win/winsysroot
   export MIDL=/usr/bin/widl
@@ -46,6 +45,9 @@ if [ -d "/mnt/ssd/firefox-build/win/winsysroot" ]; then
   export MOZ_WINDOWS_RS_DIR=/mnt/ssd/firefox-build/win/crates/windows-0.62.2
   export MAKENSISU=/mnt/ssd/firefox-build/win/nsis/nsis/bin/makensis
   ac_add_options 7Z=/usr/bin/7z
+else
+  # Native Windows (e.g. GitHub Actions): auto-fetch exact clang-cl, wasi-sysroot, cbindgen, nasm, nsis, winappsdk
+  ac_add_options --enable-bootstrap
 fi
 
 ac_add_options --with-branding=browser/branding/folio
