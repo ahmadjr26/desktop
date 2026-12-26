@@ -20,7 +20,7 @@ on:
 jobs:
   build-windows:
     runs-on: windows-2022
-    timeout-minutes: 240
+    timeout-minutes: 300
     steps:
       - name: Checkout Folio desktop repo
         uses: actions/checkout@v4
@@ -60,15 +60,36 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item -Path "source\*" -Destination "D:\ff-src" -Recurse -Force
+          # Ensure LF line endings defensively before applying patches to Firefox tarball
+          $patchFiles = Get-ChildItem -Path "patches\*.patch" | Sort-Object Name
+          $failList = @()
           Push-Location "D:\ff-src"
-          git apply --check "$env:GITHUB_WORKSPACE\folio-upstream-changes.patch"
-          git apply "$env:GITHUB_WORKSPACE\folio-upstream-changes.patch"
+          foreach ($pf in $patchFiles) {
+            $lf = [System.IO.Path]::GetTempFileName()
+            $bytes = [System.IO.File]::ReadAllBytes($pf.FullName)
+            $clean = [System.Text.Encoding]::UTF8.GetString($bytes) -replace "`r`n", "`n" -replace "`r", "`n"
+            [System.IO.File]::WriteAllText($lf, $clean, (New-Object System.Text.UTF8Encoding($false)))
+            git -c core.autocrlf=false apply --whitespace=nowarn $lf 2>&1 | Tee-Object -Variable out | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "Failed patch: $($pf.Name) — $($out -join ' | ')"
+              $failList += $pf.Name
+            }
+            Remove-Item $lf -Force
+          }
+          if ($failList.Count -gt 0) {
+            Write-Host "Patches failed ($($failList.Count)): $($failList -join ', ')" -ForegroundColor Red
+            exit 1
+          }
+          Write-Host "All $($patchFiles.Count) patches applied cleanly!" -ForegroundColor Green
           $mode = "${{ github.event.inputs.mode }}"
           if ($mode -eq "artifact") {
             Copy-Item "$env:GITHUB_WORKSPACE\build\mozconfig.win.artifact" "mozconfig" -Force
           } else {
             Copy-Item "$env:GITHUB_WORKSPACE\build\mozconfig.win" "mozconfig" -Force
           }
+          # Strip CR from mozconfig defensively
+          $mc = [System.IO.File]::ReadAllText("mozconfig") -replace "`r`n", "`n" -replace "`r", "`n"
+          [System.IO.File]::WriteAllText("mozconfig", $mc, (New-Object System.Text.UTF8Encoding($false)))
           Pop-Location
 
       - name: Bootstrap & Build Folio
@@ -76,7 +97,7 @@ jobs:
         run: |
           $mode = "${{ github.event.inputs.mode }}"
           $arch = if ($mode -eq "studio") { "v3" } else { "v2" }
-          $cmd = "export FOLIO_CPU_ARCH=$arch; cd /d/ff-src && ./mach --no-interactive bootstrap --application-choice=browser && ./mach build && ./mach package"
+          $cmd = "export MSYSTEM=MINGW64; export FOLIO_CPU_ARCH=$arch; export FOLIO_LTO=0; export FOLIO_PGO=0; cd /d/ff-src && ./mach --no-interactive bootstrap --application-choice=browser && ./mach build && ./mach package"
           & "C:\mozilla-build\msys2\usr\bin\bash.exe" -lc $cmd
 
       - name: Upload Windows package artifact

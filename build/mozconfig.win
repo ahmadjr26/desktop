@@ -1,8 +1,10 @@
-# Folio for Windows x86-64 (optimized cross-compile & native build config).
+# Folio for Windows x86-64 (MSYS2 / clang-cl safe build config).
 # Supports two CPU targets via FOLIO_CPU_ARCH:
-#   - v2 (default): x86-64-v2 (SSE4.2/POPCNT) — runs cleanly on older laptops too (2011+).
+#   - v2 (default): baseline x86-64-v2-safe (SSE4.2/POPCNT) — runs cleanly on older laptops too (2011+).
 #   - v3:           x86-64-v3 (AVX2/FMA/BMI) — max speed on modern PCs (Haswell/2014+).
-# Set FOLIO_PGO=1 when doing a full PGO release build (requires profile run).
+# Optional heavy release toggles (off by default on 16GB CI runners to avoid OOM/timeouts):
+#   - FOLIO_LTO=1: enable cross-language ThinLTO
+#   - FOLIO_PGO=1: enable Profile-Guided Optimization (requires profile run)
 ac_add_options --enable-application=browser
 mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/../obj-win-162
 ac_add_options --target=x86_64-pc-windows-msvc
@@ -16,23 +18,21 @@ export ACCEPTED_MAR_CHANNEL_IDS=folio-release
 ac_add_options --disable-debug-symbols
 ac_add_options --disable-bootstrap
 
-# --- Windows Performance Optimizations (matching Linux speed build) ---
+# --- Windows Performance Optimizations (clang-cl & MSYS2 safe) ---
 ac_add_options --enable-optimize="-O2"
-ac_add_options --enable-lto=cross
 ac_add_options --enable-rust-simd
+if [ "${FOLIO_LTO:-0}" = "1" ]; then
+  ac_add_options --enable-lto=cross
+fi
 if [ "${FOLIO_PGO:-0}" = "1" ]; then
   ac_add_options MOZ_PGO=1
 fi
 if [ "${FOLIO_CPU_ARCH:-v2}" = "v3" ]; then
-  export CFLAGS="$CFLAGS -march=x86-64-v3"
-  export CXXFLAGS="$CXXFLAGS -march=x86-64-v3"
+  # Use -clang: prefix so clang-cl accepts -march without MSYS2 mangling /arch:AVX2
+  export CFLAGS="$CFLAGS -clang:-march=x86-64-v3"
+  export CXXFLAGS="$CXXFLAGS -clang:-march=x86-64-v3"
   export RUSTFLAGS="$RUSTFLAGS -C target-cpu=x86-64-v3"
-else
-  export CFLAGS="$CFLAGS -march=x86-64-v2"
-  export CXXFLAGS="$CXXFLAGS -march=x86-64-v2"
-  export RUSTFLAGS="$RUSTFLAGS -C target-cpu=x86-64-v2"
 fi
-export LDFLAGS="$LDFLAGS /opt:ref /opt:icf"
 
 # Linux cross-compile sysroots (skipped automatically when building natively on Windows)
 if [ -d "/mnt/ssd/firefox-build/win/winsysroot" ]; then
