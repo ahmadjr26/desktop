@@ -34,4 +34,5 @@ done < $P/upstream-files.txt
 tar -czf $P/folio-own-files.tar.gz -C $S -T $P/own-files.txt -T $P/new-upstream-files.txt
 cp $S/mozconfig $P/mozconfig
 cat $P/patches/*.patch > $P/folio-upstream-changes.patch 2>/dev/null
+sed -i 's/\r$//' "$P/folio-upstream-changes.patch"
 echo "patched upstream files: $n, new files inside upstream folders: $new, own files: $(wc -l < $P/own-files.txt)"
