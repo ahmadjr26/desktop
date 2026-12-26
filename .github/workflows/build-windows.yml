@@ -1,0 +1,91 @@
+name: Build Folio for Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "CPU optimization target"
+        required: true
+        default: "release"
+        type: choice
+        options:
+          - release
+          - studio
+          - artifact
+      firefox_version:
+        description: "Firefox source version (leave blank to use build/BASE)"
+        required: false
+        type: string
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - name: Checkout Folio desktop repo
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        shell: pwsh
+        run: |
+          Write-Host "Free space before cleanup:"
+          Get-PSDrive C, D -ErrorAction SilentlyContinue | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}}
+          Remove-Item -Path "C:\hostedtoolcache\windows\CodeQL" -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item -Path "C:\Program Files\dotnet" -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Download & extract Firefox source
+        shell: pwsh
+        run: |
+          $ver = "${{ github.event.inputs.firefox_version }}"
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            $ver = (Get-Content "build/BASE" -Raw).Trim()
+          }
+          Write-Host "Using Firefox source version: $ver"
+          $url = "https://archive.mozilla.org/pub/firefox/releases/$ver/source/firefox-$ver.source.tar.xz"
+          Invoke-WebRequest -Uri $url -OutFile "D:\firefox.tar.xz"
+          7z x "D:\firefox.tar.xz" -oD:\ -y
+          7z x "D:\firefox.tar" -oD:\ -y
+          Move-Item -Path "D:\firefox-$ver" -Destination "D:\ff-src"
+          Remove-Item "D:\firefox.tar.xz", "D:\firefox.tar" -Force
+
+      - name: Install MozillaBuild
+        shell: pwsh
+        run: |
+          $mbUrl = "https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-Latest.exe"
+          Invoke-WebRequest -Uri $mbUrl -OutFile "D:\MozillaBuildSetup.exe"
+          Start-Process -FilePath "D:\MozillaBuildSetup.exe" -ArgumentList "/S", "/D=C:\mozilla-build" -Wait
+          Remove-Item "D:\MozillaBuildSetup.exe" -Force
+
+      - name: Apply Folio overlay & patches
+        shell: pwsh
+        run: |
+          Copy-Item -Path "source\*" -Destination "D:\ff-src" -Recurse -Force
+          Push-Location "D:\ff-src"
+          git apply --check "$env:GITHUB_WORKSPACE\folio-upstream-changes.patch"
+          git apply "$env:GITHUB_WORKSPACE\folio-upstream-changes.patch"
+          $mode = "${{ github.event.inputs.mode }}"
+          if ($mode -eq "artifact") {
+            Copy-Item "$env:GITHUB_WORKSPACE\build\mozconfig.win.artifact" "mozconfig" -Force
+          } else {
+            Copy-Item "$env:GITHUB_WORKSPACE\build\mozconfig.win" "mozconfig" -Force
+          }
+          Pop-Location
+
+      - name: Bootstrap & Build Folio
+        shell: pwsh
+        run: |
+          $mode = "${{ github.event.inputs.mode }}"
+          $arch = if ($mode -eq "studio") { "v3" } else { "v2" }
+          $cmd = "export FOLIO_CPU_ARCH=$arch; cd /d/ff-src && ./mach --no-interactive bootstrap --application-choice=browser && ./mach build && ./mach package"
+          & "C:\mozilla-build\msys2\usr\bin\bash.exe" -lc $cmd
+
+      - name: Upload Windows package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: folio-windows-${{ github.event.inputs.mode }}
+          path: |
+            D:\obj-win-162\dist\*.zip
+            D:\obj-win-162\dist\install\sea\*.exe
+            D:\obj-win-artifact\dist\*.zip
+          if-no-files-found: warn
+          retention-days: 14

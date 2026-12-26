@@ -79,7 +79,10 @@ var FolioTyping = {
     if (kind) FolioTyping.play(kind, e.type === "keyup");
   },
 
-  init() {
+  _registered: false,
+  registerActorIfNeeded() {
+    if (this._registered || !this.enabled) return;
+    this._registered = true;
     try {
       ChromeUtils.registerWindowActor("FolioTyping", {
         parent: { esModuleURI: "resource:///modules/FolioTypingParent.sys.mjs" },
@@ -91,12 +94,19 @@ var FolioTyping = {
         safeForUntrustedWebProcess: true,
       });
     } catch (e) { /* another window registered it already */ }
+  },
+  init() {
+    // Only inject the keystroke listener actor into web processes when typing sounds are enabled (saves CPU/RAM in every tab).
+    this.registerActorIfNeeded();
+    const onToggle = () => this.registerActorIfNeeded();
+    Services.prefs.addObserver("folio.typing.enabled", onToggle);
     window.addEventListener("keydown", this.onKey, true);
     window.addEventListener("keyup", this.onKey, true);
     const vol = () => { if (this._gain) this._gain.gain.value = this.volume; };
     Services.prefs.addObserver("folio.typing.volume", vol);
     Services.prefs.addObserver("folio.sounds.master", vol);
     window.addEventListener("unload", () => {
+      Services.prefs.removeObserver("folio.typing.enabled", onToggle);
       Services.prefs.removeObserver("folio.typing.volume", vol);
       Services.prefs.removeObserver("folio.sounds.master", vol);
       this._ctx?.close();

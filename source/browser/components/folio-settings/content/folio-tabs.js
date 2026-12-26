@@ -325,8 +325,20 @@
       };
     },
     // Write the launcher's file (next start) and, if Folio is in its scope, apply it live.
+    // On Windows: apply real Efficiency Mode (EcoQoS) + adaptive background timer throttling via Gecko's process manager.
     async apply() {
       const w = this.wanted();
+      if (AppConstants.platform === "win") {
+        try {
+          const eco = !!(w.low || (w.cpu > 0 && w.cpu <= 60));
+          prefs.setBoolPref("dom.ipc.processPriorityManager.enabled", true);
+          prefs.setBoolPref("dom.ipc.processPriorityManager.backgroundUsesEcoQoS", eco);
+          const budget = w.cpu > 0 ? Math.max(5, Math.min(50, Math.round(w.cpu * 0.5))) : (w.low ? 10 : 50);
+          prefs.setIntPref("dom.timeout.background_throttling_max_budget", budget);
+          prefs.setIntPref("dom.timeout.throttling_delay", eco ? 1500 : 3000);
+          return true;
+        } catch (e) { return false; }
+      }
       try {
         const dir = PathUtils.join(Services.dirsvc.get("Home", Ci.nsIFile).path, ".config", "folio");
         await IOUtils.makeDirectory(dir, { ignoreExisting: true });

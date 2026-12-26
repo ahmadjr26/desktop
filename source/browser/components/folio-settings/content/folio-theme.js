@@ -342,10 +342,64 @@ const FolioTheme = {
   applyGlass() {
     const root = document.documentElement;
     const blur = Math.max(0, Math.min(60, Services.prefs.getIntPref("folio.wallpaper.blur", 36)));
+    const prebake = Services.prefs.getBoolPref("folio.theme.prebakedBlur", true);
     root.style.setProperty("--folio-wp-blur", blur + "px");
+    root.toggleAttribute("folio-prebaked-blur", prebake);
     if (this._scrim) {
       root.style.setProperty("--folio-sidebar-scrim", this.glass(this._scrim[0]));
       root.style.setProperty("--folio-sidebar-scrim-r", this.glass(this._scrim[1]));
+    }
+    if (prebake && this._lastWallUrl && blur > 0) {
+      clearTimeout(this._bakeTimer);
+      this._bakeTimer = setTimeout(() => this.bakeBlurredWallpaper(this._lastWallUrl, blur), 80);
+    } else if (blur === 0) {
+      root.style.removeProperty("--folio-wallpaper-blurred");
+      root.removeAttribute("folio-has-baked-blur");
+    }
+  },
+  // Pre-baked 1/4-resolution wallpaper blur (massive GPU win: blurs ONCE on change instead of 60-120x/sec via backdrop-filter).
+  async bakeBlurredWallpaper(srcUrl, blurPx) {
+    const root = document.documentElement;
+    if (!srcUrl || blurPx <= 0 || !Services.prefs.getBoolPref("folio.theme.prebakedBlur", true)) {
+      root.style.removeProperty("--folio-wallpaper-blurred");
+      root.removeAttribute("folio-has-baked-blur");
+      return;
+    }
+    const key = `${srcUrl}|${blurPx}`;
+    if (this._bakedKey === key && this._bakedUrl) {
+      root.style.setProperty("--folio-wallpaper-blurred", `url("${this._bakedUrl}")`);
+      root.setAttribute("folio-has-baked-blur", "");
+      return;
+    }
+    const myGen = (this._bakeGen = (this._bakeGen || 0) + 1);
+    try {
+      const img = new Image();
+      img.src = srcUrl;
+      await img.decode();
+      if (myGen !== this._bakeGen) return;
+      const scale = 0.25;
+      const w = Math.max(120, Math.min(480, Math.round(img.naturalWidth * scale)));
+      const h = Math.max(68, Math.min(320, Math.round(img.naturalHeight * scale)));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      const scaledBlur = Math.max(1, blurPx * scale * 1.15);
+      // Draw slightly oversized to avoid dark blur bleed at viewport edges.
+      const pad = Math.ceil(scaledBlur * 2);
+      ctx.filter = `blur(${scaledBlur.toFixed(1)}px) saturate(1.18)`;
+      ctx.drawImage(img, -pad, -pad, w + pad * 2, h + pad * 2);
+      const blob = await new Promise(res => canvas.toBlob(res, "image/jpeg", 0.85));
+      if (!blob || myGen !== this._bakeGen) return;
+      const newUrl = URL.createObjectURL(blob);
+      const oldUrl = this._bakedUrl;
+      this._bakedUrl = newUrl;
+      this._bakedKey = key;
+      root.style.setProperty("--folio-wallpaper-blurred", `url("${newUrl}")`);
+      root.setAttribute("folio-has-baked-blur", "");
+      if (oldUrl && oldUrl !== newUrl) setTimeout(() => URL.revokeObjectURL(oldUrl), 1000);
+    } catch (e) {
+      root.removeAttribute("folio-has-baked-blur");
     }
   },
   CACHE: "folio.theme.paletteCache",
@@ -442,6 +496,7 @@ const FolioTheme = {
       root.style.setProperty("--folio-grid", p.grid);
       this._wallSize = [p.imgW || 16, p.imgH || 9];
       this._scrim = [p.scrim, p.scrimRight || p.scrim];
+      this._lastWallUrl = url;
       this.applyGlass();
       root.style.setProperty("--folio-wallpaper", `url("${url}")`);
       root.setAttribute("folio-wallpaper", "");

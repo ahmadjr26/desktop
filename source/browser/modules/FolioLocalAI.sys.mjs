@@ -14,7 +14,9 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 const PLACES = "http://127.0.0.1:11434 http://127.0.0.1:1234 http://127.0.0.1:8080 http://127.0.0.1:1337";
 const TURNS = 90;          // steps before a run that goes nowhere is ended
-const RESULT_CHARS = 9000; // the most of one page a small model gets at once
+const RESULT_CHARS_COMPACT = 4500;
+const RESULT_CHARS_FULL = 9000;
+const estimateTokens = (text) => Math.ceil(String(text || "").length / 4);
 // Fewer tools = a small model picks the right one more often. No pictures: most local models can't see.
 const SKIP = new Set(["tabs_list", "steps", "hover", "screenshot"]);
 
@@ -90,13 +92,23 @@ export const FolioLocalAI = {
     return { text, calls: calls.filter(c => c?.name).map(c => { let a = c.args; if (typeof a === "string") { try { a = JSON.parse(a || "{}"); } catch (e) { a = null; } } return { ...c, args: a }; }) };
   },
 
-  /** Old pages are what fills a small model's memory: they go first, newest last, and it can read a page again. */
+  /** Aggressive smart trimming: keep only the latest snapshot/diff in full; digest older tool outputs immediately
+   *  to a single compact line (dramatically cuts multi-turn token usage on both local and cloud models). */
   trim(messages, ctx, fixed) {
-    const room = ctx * 3 - fixed, size = () => messages.reduce((n, m) => n + (m.content?.length || 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0);
+    const olds = messages.filter(m => m.role === "tool" && m.content && m.content.length > 220);
+    // Keep only the newest 1 tool result intact; compact all earlier bulky results immediately.
+    for (const m of olds.slice(0, -1)) {
+      const firstLine = m.content.split("\n")[0].slice(0, 120);
+      m.content = `[earlier: ${firstLine} …]`;
+    }
+    const room = ctx * 3 - fixed;
+    const size = () => messages.reduce((n, m) => n + (m.content?.length || 0) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0), 0);
     let over = size() - room;
-    const olds = messages.filter(m => m.role === "tool" && m.content.length > 200);
-    for (const m of olds.slice(0, -1)) { if (over <= 0) return; over -= m.content.length - 60; m.content = "[an older result, cut to save room; read it again if needed]"; }
-    if (over > 0 && olds.length) { const l = olds.at(-1), keep = Math.max(1500, l.content.length - over - 60); if (keep < l.content.length) l.content = l.content.slice(0, keep) + "\n[cut: it was too long. Use find to get to a part of it]"; }
+    if (over > 0 && olds.length) {
+      const l = olds.at(-1);
+      const keep = Math.max(1200, l.content.length - over - 60);
+      if (keep < l.content.length) l.content = l.content.slice(0, keep) + "\n[cut: use find or diff]";
+    }
   },
 
   /** Does a whole job. Returns the report; throws when the model can't be used. */
@@ -104,15 +116,27 @@ export const FolioLocalAI = {
     const m = this.parse(brain), ac = new AbortController(), tools = this.tools(list);
     if (!m) throw new Error("this model isn't there any more");
     run.proc = { kill: () => ac.abort() };
+    const compact = Services.prefs.getBoolPref("folio.agents.compactDom", true);
+    const maxResultChars = compact ? RESULT_CHARS_COMPACT : RESULT_CHARS_FULL;
+    const tokenBudget = Math.max(0, Services.prefs.getIntPref("folio.agents.tokenBudget", 0));
+    run.tokens = run.tokens || { prompt: 0, completion: 0, saved: 0, turns: 0, budget: tokenBudget };
     const ctx = Math.max(4096, Services.prefs.getIntPref("folio.agents.context", 16384)), names = new Set(tools.map(t => t.function.name));
     const cut = prompt.lastIndexOf("The job:\n");
-    const messages = [{ role: "system", content: prompt.slice(0, cut) + "\n\nHow to work: call one tool at a time and look at its answer before the next. First tab_open, then read_page to get the [ref] of buttons and fields, then click or type with those refs. After a click that changes the page, read it again: old refs are gone. When the job is done, or can't be done, answer with the report and no tool." }, { role: "user", content: prompt.slice(cut) }];
-    const fixed = JSON.stringify(tools).length + 3000;
+    const messages = [{ role: "system", content: prompt.slice(0, cut) + "\n\nProtocol: call 1 tool/turn. Use read_page (compact refs [e1]) first; act results include DOM diffs (+added/-removed) so skip re-reading unless needed. Finish with a concise plain-text report." }, { role: "user", content: prompt.slice(cut) }];
+    const fixed = JSON.stringify(tools).length + 2400;
     let same = 0, last = "", nudged = 0;
     for (let turn = 0; turn < TURNS; turn++) {
       if (run.ended) return "";
       this.trim(messages, ctx, fixed);
+      const turnPromptChars = messages.reduce((n, msg) => n + (msg.content?.length || 0), 0);
+      const estPrompt = estimateTokens(turnPromptChars + JSON.stringify(tools).length);
+      if (tokenBudget > 0 && (run.tokens.prompt + run.tokens.completion) >= tokenBudget) {
+        return (run.say ? run.say + "\n\n" : "") + `Stopped at token budget (${tokenBudget.toLocaleString()} tokens).`;
+      }
+      run.tokens.prompt += estPrompt;
+      run.tokens.turns = turn + 1;
       const { text, calls } = await this.say(m, messages, tools, ac.signal, ctx);
+      run.tokens.completion += estimateTokens(text) + estimateTokens(JSON.stringify(calls));
       if (run.ended) return "";
       if (text) { run.say = text; run.changed?.(); }
       if (!calls.length) {
@@ -135,7 +159,7 @@ export const FolioLocalAI = {
           }
           if (same >= 7) return (run.say ? run.say + "\n\n" : "") + "It got stuck on the same step, so Folio ended the job.";
         }
-        if (out.length > RESULT_CHARS) out = out.slice(0, RESULT_CHARS) + "\n[cut: there is more. Use find, or read_page with offset]";
+        if (out.length > maxResultChars) out = out.slice(0, maxResultChars) + "\n[cut: use find or read_page offset]";
         messages.push(m.api === "ollama" ? { role: "tool", content: out, tool_name: c.name } : { role: "tool", content: out, tool_call_id: c.id });
         if (run.ended) return "";
       }

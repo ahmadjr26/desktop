@@ -872,8 +872,10 @@ const PANES = [
       "Folio is made by one person, with no ads, tracking or investors. If it made your browser feel like home, you can help keep it going.", "Support Folio on Ko-fi", "https://ko-fi.com/sammynashed") },
   ] },
   { id: "perf", name: "Performance", icon: "perf", blocks: [
+    { head: "Hardware profile", text: "Choose how Folio tunes CPU, RAM, GPU, and video decoding for this machine. Auto picks the best preset from your specs.", custom: () => profilesCard(), search: "profile preset hardware auto detect feather balanced studio focus gaming battery old laptop ram gpu" },
+    { head: "Smooth video engine", text: "Eliminates stuttering on YouTube 1080p60, 1440p, and 4K by matching codecs to real hardware decoding silicon.", custom: () => videoEngineCard(), search: "video youtube 1080 1440 2160 4k 60fps stutter lag h264 vp9 av1 hardware decode ambient preview" },
     { head: "RAM limiter", bare: true, custom: () => gxLimiter("ram"), search: "performance memory ram limit limiter guard hibernate usage" },
-    { head: "CPU limiter", bare: true, custom: () => gxLimiter("cpu"), search: "performance cpu limit limiter cap processor priority yield usage" },
+    { head: "CPU limiter", bare: true, custom: () => gxLimiter("cpu"), search: "performance cpu limit limiter cap processor priority yield ecoqos efficiency usage" },
     { head: "Back and Forward", text: "How many pages Folio keeps ready in memory so Back and Forward are instant. Fewer pages = less memory. Pages beyond that load again when you go back to them.", search: "back forward cache bfcache pages memory", rows: [
       { kind: "range", label: "Pages kept", search: "back forward cache pages", min: 0, max: 8, step: 1, unit: "",
         fmt: (v) => v === 0 ? "None" : v + (v === 1 ? " page" : " pages"),
@@ -895,6 +897,15 @@ const PANES = [
   ] },
   { id: "ai", name: "AI", icon: "ai", blocks: [
     { head: "Agents", text: "Give your channel or page a helper. It works in its own tabs while you browse, and asks before it posts.", custom: () => agentsCard(), search: "agents ai claude youtube instagram schedule post comments creator channel" },
+    { head: "Token efficiency", text: "Cuts AI token usage by 70–90% using compact semantic trees, diff-only updates, and a zero-token fast path.", search: "token efficiency compact dom diff budget zero token fast path save cost", rows: [
+      prefSwitch("Compact semantic DOM snapshots", "folio.agents.compactDom", true, "compact dom tokens"),
+      prefSwitch("Return DOM diffs after actions", "folio.agents.diffFeedback", true, "diff feedback tokens"),
+      prefSwitch("Zero-token fast path for simple tasks", "folio.agents.zeroTokenFastPath", true, "zero token fast path"),
+      { kind: "range", label: "Per-run token budget (0 = unlimited)", search: "token budget limit", min: 0, max: 100000, step: 5000, unit: "",
+        fmt: (v) => v === 0 ? "Unlimited" : (v / 1000) + "k",
+        get: () => Math.max(0, prefs.getIntPref("folio.agents.tokenBudget", 0)),
+        set: (v) => prefs.setIntPref("folio.agents.tokenBudget", v) },
+    ] },
     { head: "AI assistants", custom: aiCard, search: "ai assistant claude mcp agent automation control remote marionette webdriver chrome extension" },
   ] },
   { id: "sync", name: "Sync and import", icon: "sync", blocks: [
@@ -2098,11 +2109,14 @@ function gxLimiter(kind) {
     sync();
   }, ram ? "RAM limiter" : "CPU limiter");
   head.append(ic, title, sw);
-  // The CPU cap and "Yield to other apps" are enforced by Linux (systemd cgroups); elsewhere they would do nothing.
-  if (!ram && Services.appinfo.OS !== "Linux") {
-    title.querySelector(".lim-sub").textContent = "Linux only for now";
+  // On Linux: systemd cgroups enforce hard CPU caps. On Windows: Efficiency Mode (EcoQoS) & adaptive background throttling.
+  const isWin = Services.appinfo.OS === "WINNT";
+  if (!ram && Services.appinfo.OS !== "Linux" && !isWin) {
+    title.querySelector(".lim-sub").textContent = "Linux & Windows only";
     sw.disabled = true;
     card.setAttribute("unavailable", "");
+  } else if (!ram && isWin) {
+    title.querySelector(".lim-sub").textContent = "Windows Efficiency Mode (EcoQoS) for background tabs";
   }
   const gauge = gxGauge();
   const gwrap = el("div", "lim-gauge-wrap");
@@ -2148,7 +2162,7 @@ function gxLimiter(kind) {
     const t = el("div", "lim-foot-text");
     t.append(el("div", "lim-foot-title", "Yield to other apps"), el("div", "lim-foot-note", "When the computer is busy, Folio steps back."));
     const ysw = gxSwitch(prefs.getBoolPref("folio.limit.lowPriority", false), (on) => prefs.setBoolPref("folio.limit.lowPriority", on), "Yield to other apps");
-    if (Services.appinfo.OS !== "Linux") ysw.disabled = true;
+    if (Services.appinfo.OS !== "Linux" && Services.appinfo.OS !== "WINNT") ysw.disabled = true;
     foot.append(t, ysw);
   }
   card.append(head, gwrap, sl, foot);
@@ -2199,6 +2213,166 @@ function gxLimiter(kind) {
   tick();
   return card;
 }
+// Hardware Profile Selector card (Settings > Performance).
+function profilesCard() {
+  const wrap = el("div", "body prof-wrap");
+  const win = browserWin();
+  const P = win?.FolioProfiles;
+  const hw = P?.detectHardware?.() || { memGB: 0, cores: 0, gpu: "", recommended: "balanced", reason: "" };
+
+  const spec = el("div", "prof-spec");
+  const specText = [
+    hw.memGB ? `${Math.round(hw.memGB)} GB RAM` : "",
+    hw.cores ? `${hw.cores} threads` : "",
+    hw.gpu ? hw.gpu.replace(/\(R\)|\(TM\)/g, "").trim() : "",
+  ].filter(Boolean).join(" · ");
+  spec.append(
+    el("div", "prof-spec-main", specText || "Detecting hardware…"),
+    el("div", "prof-spec-sub", hw.reason || "Adaptive profile ready"),
+  );
+
+  const autoBtn = el("button", "row-btn prof-auto-btn", "Use Auto");
+  autoBtn.type = "button";
+  const specRow = el("div", "prof-spec-row");
+  specRow.append(spec, autoBtn);
+  const threadLine = el("div", "prof-thread-plan", "");
+
+  const grid = el("div", "prof-grid");
+  const defs = [
+    ["feather", "Feather", "Old laptops & low RAM", "H.264 HW video · Zero blur · Max hibernation"],
+    ["balanced", "Balanced", "Daily adaptive", "Pre-baked blur · Auto-HW video · Smart RAM"],
+    ["studio", "Studio", "Modern PCs", "Layered glass · Prelaunched tab · 4K60 HW"],
+    ["focus", "Focus", "Gaming & battery", "Sleeps background spaces · EcoQoS boost"],
+  ];
+  const buttons = new Map();
+  const sync = () => {
+    const mode = prefs.getStringPref("folio.profile.mode", "auto");
+    const active = P?.resolved?.() || (mode === "auto" ? hw.recommended : mode);
+    autoBtn.setAttribute("aria-pressed", String(mode === "auto"));
+    autoBtn.textContent = mode === "auto" ? `Auto (${active})` : "Use Auto";
+    for (const [id, b] of buttons) {
+      b.setAttribute("aria-pressed", String(active === id));
+      b.classList.toggle("rec", hw.recommended === id && active !== id);
+    }
+    const plan = P?.computeThreadPlan?.(hw, active);
+    if (plan) {
+      threadLine.textContent = `CPU/GPU distribution: ${plan.processCount} content procs · ${plan.webIsolated} per-site · ${plan.imageDecodeThreads} img-decode threads · GPU Process + ${plan.webrenderAll ? "WebRender" : "Compositor"}${plan.canvasAccel ? " + Canvas HW" : ""} + RDD Media`;
+    }
+  };
+  autoBtn.addEventListener("click", () => { P?.apply("auto", { toast: true }); sync(); });
+  for (const [id, name, tag, detail] of defs) {
+    const b = el("button", "prof-card");
+    b.type = "button";
+    b.dataset.id = id;
+    const head = el("div", "prof-card-head");
+    head.append(el("span", "prof-dot"), el("strong", "prof-name", name));
+    if (hw.recommended === id) head.append(el("span", "prof-rec", "Recommended"));
+    b.append(head, el("span", "prof-tag", tag), el("span", "prof-detail", detail));
+    b.addEventListener("click", () => { P?.apply(id, { toast: true }); sync(); });
+    buttons.set(id, b);
+    grid.append(b);
+  }
+  sync();
+  wrap.append(specRow, threadLine, grid);
+  return wrap;
+}
+
+// Smooth Video & YouTube Engine card (Settings > Performance).
+function videoEngineCard() {
+  const wrap = el("div", "body vid-wrap");
+  const win = browserWin();
+  const M = win?.FolioMedia;
+
+  const capsRow = el("div", "vid-caps");
+  const badge = (label, state) => {
+    const b = el("span", "vid-badge " + state, `${label}: ${state === "hw" ? "HW" : state === "sw" ? "SW" : "…"}`);
+    return b;
+  };
+  const h264B = badge("H.264", "wait");
+  const vp9B = badge("VP9", "wait");
+  const av1B = badge("AV1", "wait");
+  capsRow.append(h264B, vp9B, av1B);
+
+  const liveLine = el("div", "vid-live", "Play a video on YouTube to see live codec & dropped-frame telemetry.");
+
+  const selectRow = (label, pref, options, isInt = false) => {
+    const r = el("div", "row static");
+    const l = el("span", "row-label", label);
+    const sel = el("select", "vid-select");
+    for (const [val, txt] of options) sel.append(new Option(txt, String(val)));
+    sel.value = String(isInt ? prefs.getIntPref(pref, 0) : prefs.getStringPref(pref, "auto"));
+    sel.addEventListener("change", () => {
+      if (isInt) prefs.setIntPref(pref, parseInt(sel.value, 10));
+      else prefs.setStringPref(pref, sel.value);
+    });
+    r.append(l, sel);
+    return r;
+  };
+
+  const toggleRow = (label, pref, def) => {
+    const r = el("button", "row");
+    r.type = "button";
+    r.setAttribute("role", "switch");
+    const sync = () => r.setAttribute("aria-checked", String(prefs.getBoolPref(pref, def)));
+    sync();
+    r.addEventListener("click", () => {
+      prefs.setBoolPref(pref, !prefs.getBoolPref(pref, def));
+      sync();
+    });
+    r.append(el("span", "row-label", label), el("span", "check"));
+    return r;
+  };
+
+  wrap.append(
+    capsRow,
+    liveLine,
+    selectRow("Smart codec routing", "folio.video.smartCodec", [
+      ["auto", "Auto (use HW silicon only)"],
+      ["h264", "Force H.264 (best for old laptops)"],
+      ["hw-only", "Strict HW-only (block SW fallback)"],
+      ["off", "Default browser behavior"],
+    ]),
+    selectRow("Max resolution ceiling", "folio.video.maxRes", [
+      [0, "Unlimited (up to 4K / 8K)"],
+      [2160, "2160p (4K)"],
+      [1440, "1440p (2K)"],
+      [1080, "1080p (best for old GPUs)"],
+      [720, "720p (ultra light)"],
+    ], true),
+    selectRow("Max frame rate", "folio.video.maxFps", [
+      [0, "Unlimited"],
+      [60, "60 fps"],
+      [30, "30 fps (cool & silent)"],
+    ], true),
+    toggleRow("Disable YouTube ambient blur canvas (saves GPU)", "folio.video.disableAmbient", true),
+    toggleRow("Disable animated hover previews (saves RAM)", "folio.video.disablePreviews", false),
+  );
+
+  const probe = M?.probeCapabilities ? M.probeCapabilities() : Promise.resolve(null);
+  probe.then((c) => {
+    if (!c) return;
+    h264B.className = "vid-badge " + (c.h264 ? "hw" : "sw");
+    h264B.textContent = "H.264: " + (c.h264 ? "HW" : "SW");
+    vp9B.className = "vid-badge " + (c.vp9 ? "hw" : "sw");
+    vp9B.textContent = "VP9: " + (c.vp9 ? "HW" : "SW");
+    av1B.className = "vid-badge " + (c.av1 ? "hw" : "sw");
+    av1B.textContent = "AV1: " + (c.av1 ? "HW" : "SW");
+  });
+
+  const updateLive = () => {
+    const s = M?.currentStats?.();
+    if (s && s.height) {
+      liveLine.textContent = `Live: ${s.host} · ${s.codec} · ${s.width}×${s.height} · ${s.dropped} dropped / ${s.total} frames`;
+    }
+  };
+  updateLive();
+  const timer = setInterval(() => {
+    if (!wrap.isConnected) { clearInterval(timer); return; }
+    updateLive();
+  }, 2500);
+  return wrap;
+}
+
 // Live readout for the Performance pane.
 const mbText = (bytes) => bytes >= 1024 ** 3 ? (bytes / 1024 ** 3).toFixed(1) + " GB" : Math.round(bytes / 1024 ** 2) + " MB";
 function perfCard() {

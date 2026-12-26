@@ -58,6 +58,8 @@ const TOOLS = [
     description: "Read a tab as a structure tree: one line per element, with [ref] ids for things you can act on (links, buttons, fields). Text a person can't see is left out, text written to instruct an AI is replaced by [filtered], and secret fields (passwords, card numbers, codes) read as [hidden]. Use interactive=true for only the actionable elements. Long pages come in parts: pass offset from 'more'.",
     inputSchema: { type: "object", properties: {
       tab: { type: "number" }, interactive: { type: "boolean" }, offset: { type: "number" }, max: { type: "number" },
+      compact: { type: "boolean", description: "Ultra-compact semantic notation (saves ~75% tokens)." },
+      diff: { type: "boolean", description: "Return only changes since last read on this URL." },
     }, required: ["tab"] },
   },
   {
@@ -402,9 +404,12 @@ export const FolioClaude = {
         return await this.ask(b, "info");
       }
       case "read_page": {
-        const r = await this.ask(this.browser(a.tab), "read", { interactive: !!a.interactive, offset: a.offset | 0, max: Math.min(a.max || 24000, 60000) });
-        return this.textOut(`${r.title}\n${r.url}\nscrolled ${r.scroll.y} of ${r.scroll.maxY}px\n\n${r.tree}` +
-          (r.more ? `\n\n[more: read_page with offset=${r.more.offset} (of ${r.more.total})]` : "") + guardNote(r.guard));
+        const compact = a.compact !== undefined ? !!a.compact : Services.prefs.getBoolPref("folio.agents.compactDom", true);
+        const r = await this.ask(this.browser(a.tab), "read", { interactive: !!a.interactive, offset: a.offset | 0, max: Math.min(a.max || (compact ? 14000 : 24000), 60000), compact, diff: !!a.diff });
+        const saved = r.rawChars && r.compactChars ? Math.max(0, Math.round((r.rawChars - r.compactChars) / 4)) : (r.savedChars ? Math.round(r.savedChars / 4) : 0);
+        if (run && saved > 0) { run.tokens = run.tokens || { prompt: 0, completion: 0, saved: 0 }; run.tokens.saved += saved; }
+        const head = r.full === false ? `${r.title}\n${r.url}\n[diff +${r.added || 0} -${r.removed || 0}]\n\n` : `${r.title}\n${r.url}\nscroll ${r.scroll?.y || 0}/${r.scroll?.maxY || 0}\n\n`;
+        return this.textOut(head + r.tree + (r.more ? `\n\n[more: offset=${r.more.offset}/${r.more.total}]` : "") + guardNote(r.guard));
       }
       case "get_text": {
         const r = await this.ask(this.browser(a.tab), "text", { max: Math.min(a.max || 30000, 100000) });
@@ -440,7 +445,16 @@ export const FolioClaude = {
     await sleep(350);
     await this.loaded(b, 8000);
     const info = await this.ask(b, "info").catch(() => null);
-    return { ok: true, ...(r.value !== undefined ? { value: r.value } : {}), ...(info ? { url: info.url, title: info.title } : {}) };
+    let diff = null;
+    try {
+      if (Services.prefs.getBoolPref("folio.agents.diffFeedback", true)) {
+        const d = await this.ask(b, "diff", { max: 2400, compact: true });
+        if (d?.tree) {
+          diff = d.full ? `[page changed: ${d.tree.slice(0, 1200)}]` : d.tree;
+        }
+      }
+    } catch (e) {}
+    return { ok: true, ...(r.value !== undefined ? { value: r.value } : {}), ...(info ? { url: info.url, title: info.title } : {}), ...(diff ? { diff } : {}) };
   },
 
   safeUrl(u) {

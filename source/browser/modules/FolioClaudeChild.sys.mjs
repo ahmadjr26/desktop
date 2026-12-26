@@ -37,6 +37,36 @@ const INJECTION = [
 ];
 const SECRET_AUTOCOMPLETE = /\b(cc-number|cc-csc|cc-exp|one-time-code|current-password|new-password)\b/i;
 const MAX_NAME = 120;
+const SHORT_ROLE = {
+  button: "btn", link: "lnk", textbox: "in", searchbox: "srch", combobox: "sel",
+  checkbox: "chk", radio: "rad", spinbutton: "num", slider: "sld", switch: "sw",
+  navigation: "nav", contentinfo: "foot", banner: "hdr", complementary: "aside",
+  dialog: "dlg", listitem: "li", columnheader: "th", image: "img", video: "vid",
+};
+const TRACKING_PARAM = /^(utm_|fbclid|gclid|igshid|mc_cid|mc_eid|si$|feature$)/i;
+export function stripTrackingUrl(raw, maxLen = 64) {
+  let s = String(raw || "").replace(/^https?:\/\/(www\.)?/, "");
+  const q = s.indexOf("?");
+  if (q >= 0) {
+    const base = s.slice(0, q);
+    const params = s.slice(q + 1).split("#")[0].split("&").filter(p => p && !TRACKING_PARAM.test(p.split("=")[0]));
+    s = params.length ? `${base}?${params.join("&")}` : base;
+  }
+  return clip(s, maxLen);
+}
+export function computeLineDiff(prevLines, currLines, maxLines = 45) {
+  const prevSet = new Set(prevLines);
+  const currSet = new Set(currLines);
+  const added = currLines.filter(l => !prevSet.has(l));
+  const removed = prevLines.filter(l => !currSet.has(l));
+  if (!added.length && !removed.length) return { changed: false, text: "no visible changes", addedCount: 0, removedCount: 0 };
+  const out = [];
+  for (const l of removed.slice(0, Math.floor(maxLines / 3))) out.push("- " + l);
+  for (const l of added.slice(0, maxLines - out.length)) out.push("+ " + l);
+  const hidden = (added.length + removed.length) - out.length;
+  if (hidden > 0) out.push(`… +${hidden} more changes`);
+  return { changed: true, text: out.join("\n"), addedCount: added.length, removedCount: removed.length };
+}
 
 function luhn(digits) {
   let sum = 0, alt = false;
@@ -76,6 +106,8 @@ export class FolioClaudeChild extends JSWindowActorChild {
     this._ids = new WeakMap(); // element -> ref
     this._els = new Map(); // ref -> WeakRef(element)
     this._next = 1;
+    this._lastSnapUrl = "";
+    this._lastSnapLines = null;
   }
 
   async receiveMessage(msg) {
@@ -83,6 +115,7 @@ export class FolioClaudeChild extends JSWindowActorChild {
     try {
       switch (msg.name) {
         case "read": return this.read(d);
+        case "diff": return this.diff(d);
         case "text": return this.text(d);
         case "find": return this.find(d);
         case "act": return await this.act(d);
@@ -280,29 +313,65 @@ export class FolioClaudeChild extends JSWindowActorChild {
   }
 
   // One line per element worth naming. Plain text between them is kept (guarded) so Claude can read the page.
-  line(el, stats, depth) {
+  line(el, stats, depth, compact = false) {
     const role = this.role(el);
     const parts = [];
     const r = el.getBoundingClientRect();
     const inView = r.bottom > 0 && r.top < this.win.innerHeight;
-    parts.push("  ".repeat(Math.min(depth, 8)) + (this.interactive(el) ? `[${this.ref(el)}] ` : ""));
+    const indent = compact ? " ".repeat(Math.min(depth, 4)) : "  ".repeat(Math.min(depth, 8));
+    parts.push(indent + (this.interactive(el) ? `[${this.ref(el)}] ` : ""));
     let label = role || el.localName;
-    if (/^h[1-6]$/.test(el.localName)) label = "heading" + el.localName[1];
+    if (/^h[1-6]$/.test(el.localName)) label = compact ? el.localName : "heading" + el.localName[1];
+    else if (compact && SHORT_ROLE[label]) label = SHORT_ROLE[label];
     parts.push(label);
     const name = this.name(el, stats);
-    if (name) parts.push(` "${name}"`);
+    if (name) parts.push(` "${compact ? clip(name, 80) : name}"`);
     const v = this.value(el);
-    if (v !== null && v !== undefined && v !== "" && v !== name) parts.push(` value="${v}"`);
-    if (el.localName === "a" && el.href) parts.push(" -> " + clip(el.href.replace(/^https?:\/\/(www\.)?/, ""), 90));
-    if (el.checked !== undefined && (el.type === "checkbox" || el.type === "radio")) parts.push(el.checked ? " (checked)" : " (unchecked)");
-    if (el.getAttribute("aria-expanded")) parts.push(el.getAttribute("aria-expanded") === "true" ? " (expanded)" : " (collapsed)");
-    if (el.disabled || el.getAttribute("aria-disabled") === "true") parts.push(" (disabled)");
-    if (el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-current")) parts.push(" (current)");
-    if (!inView && this.interactive(el)) parts.push(" (off screen)");
+    if (v !== null && v !== undefined && v !== "" && v !== name) parts.push(` ="${compact ? clip(v, 80) : v}"`);
+    if (el.localName === "a" && el.href) parts.push(" -> " + (compact ? stripTrackingUrl(el.href, 56) : clip(el.href.replace(/^https?:\/\/(www\.)?/, ""), 90)));
+    if (el.checked !== undefined && (el.type === "checkbox" || el.type === "radio")) parts.push(el.checked ? (compact ? " [x]" : " (checked)") : (compact ? " [ ]" : " (unchecked)"));
+    if (el.getAttribute("aria-expanded")) parts.push(el.getAttribute("aria-expanded") === "true" ? (compact ? " [+]" : " (expanded)") : (compact ? " [-]" : " (collapsed)"));
+    if (el.disabled || el.getAttribute("aria-disabled") === "true") parts.push(compact ? " [dis]" : " (disabled)");
+    if (el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-current")) parts.push(compact ? " [*]" : " (current)");
+    if (!inView && this.interactive(el) && !compact) parts.push(" (off screen)");
     return parts.join("");
   }
 
-  read({ interactive = false, max = 24000, offset = 0 }) {
+  diff({ max = 6000, compact = true } = {}) {
+    const prevUrl = this._lastSnapUrl;
+    const prevLines = this._lastSnapLines;
+    const cur = this.read({ interactive: false, max: 60000, offset: 0, compact, _keepLines: true });
+    const lines = cur._lines || [];
+    const urlChanged = prevUrl && prevUrl !== cur.url;
+    if (!prevLines || urlChanged) {
+      return {
+        ...this.info(),
+        full: true,
+        urlChanged,
+        tree: cur.tree.slice(0, max),
+        guard: cur.guard,
+        rawChars: cur.rawChars,
+        compactChars: cur.compactChars,
+      };
+    }
+    const d = computeLineDiff(prevLines, lines, 45);
+    return {
+      ...this.info(),
+      full: false,
+      changed: d.changed,
+      added: d.addedCount,
+      removed: d.removedCount,
+      tree: d.text.slice(0, max),
+      guard: cur.guard,
+      savedChars: Math.max(0, cur.tree.length - d.text.length),
+    };
+  }
+
+  read({ interactive = false, max = 24000, offset = 0, compact = undefined, diff = false, _keepLines = false }) {
+    if (compact === undefined) {
+      try { compact = Services.prefs.getBoolPref("folio.agents.compactDom", true); } catch (e) { compact = true; }
+    }
+    if (diff && !_keepLines) return this.diff({ max: Math.min(max, 8000), compact });
     const stats = { hidden: 0, injection: 0, secrets: 0 };
     const out = [];
     const skipTags = new Set(["script", "style", "noscript", "template", "svg", "head", "meta", "link"]);
@@ -313,7 +382,8 @@ export class FolioClaudeChild extends JSWindowActorChild {
       const inter = this.interactive(el);
       const named = inter || (role && /^(heading|image|navigation|main|dialog|form|list|table|banner|contentinfo|alert|status|tab|tablist|menu|iframe|video)$/.test(role));
       if (named) {
-        if (!interactive || inter) out.push(this.line(el, stats, depth));
+        const dropStructural = compact && !inter && /^(list|table|navigation|banner|contentinfo|form)$/.test(role || "") && !this.name(el, stats);
+        if (!dropStructural && (!interactive || inter)) out.push(this.line(el, stats, depth, compact));
         if (this.secret(el)) stats.secrets++;
         if (inter && el.localName !== "details") return; // its text is its name
         if (/^h[1-6]$/.test(el.localName) || role === "heading") return; // same
@@ -326,7 +396,7 @@ export class FolioClaudeChild extends JSWindowActorChild {
         own = clean(own);
         if (own) {
           if (this.hiddenText(el)) stats.hidden++;
-          else { const t = this.guard(own, stats); if (t) out.push("  ".repeat(Math.min(depth + 1, 8)) + clip(t, 600)); }
+          else { const t = this.guard(own, stats); if (t) out.push((compact ? " ".repeat(Math.min(depth + 1, 4)) : "  ".repeat(Math.min(depth + 1, 8))) + clip(t, compact ? 280 : 600)); }
         }
       }
       const d = depth + (named ? 1 : 0);
@@ -337,12 +407,21 @@ export class FolioClaudeChild extends JSWindowActorChild {
     if (this.doc.body) walk(this.doc.body, 0);
     const all = out.join("\n");
     const page = all.slice(offset, offset + max);
-    return {
-      ...this.info(),
+    const info = this.info();
+    this._lastSnapUrl = info.url;
+    this._lastSnapLines = out;
+    const rawChars = this.doc.body ? (this.doc.body.outerHTML?.length || all.length) : all.length;
+    const res = {
+      ...info,
       tree: page,
+      compact: !!compact,
+      rawChars,
+      compactChars: all.length,
       more: offset + max < all.length ? { offset: offset + max, total: all.length } : null,
       guard: stats,
     };
+    if (_keepLines) res._lines = out;
+    return res;
   }
 
   text({ max = 30000 }) {

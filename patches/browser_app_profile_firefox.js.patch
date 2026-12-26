@@ -42,7 +42,7 @@
  
  // If the user has seen the Firefox View feature tour this value reflects
  // the id of the last screen they saw and whether they completed the tour
-@@ -3994,3 +3998,332 @@
+@@ -3994,3 +3998,371 @@
  #ifdef XP_MACOSX
    pref("browser.macAppMenu.setAsDefaultShown", false);
  #endif
@@ -375,3 +375,42 @@
 +pref("browser.theme.toolbar-theme", 0);
 +pref("folio.hide.gaps", true);
 +pref("folio.hide.outline", true);
++
++// ---- Folio Windows Performance, Hardware Profiles & Smart Video Engine ----
++pref("folio.profile.mode", "auto");
++pref("folio.profile.initialized", false);
++pref("folio.profile.previous", "balanced");
++pref("folio.theme.prebakedBlur", true);
++pref("folio.ui.layeredGlass", true);
++pref("folio.ui.motion", "smooth");
++pref("folio.video.smartCodec", "auto");
++pref("folio.video.maxRes", 0);
++pref("folio.video.maxFps", 0);
++pref("folio.video.disableAmbient", true);
++pref("folio.video.disablePreviews", false);
++pref("folio.agents.compactDom", true);
++pref("folio.agents.diffFeedback", true);
++pref("folio.agents.zeroTokenFastPath", true);
++pref("folio.agents.tokenBudget", 0);
++// Windows GPU / DirectComposition / Zero-copy D3D11 NV12 video & network responsiveness
++pref("gfx.webrender.compositor.force-enabled", true);
++pref("media.hardware-video-decoding.enabled", true);
++pref("media.wmf.enabled", true);
++pref("media.wmf.zero-copy-nv12-textures", true);
++pref("media.wmf.zero-copy-nv12-textures-force-enabled", true);
++pref("dom.ipc.processPriorityManager.enabled", true);
++pref("dom.ipc.processPriorityManager.backgroundUsesEcoQoS", true);
++pref("network.http.http3.enable", true);
++pref("network.dnsCacheEntries", 800);
++pref("network.dnsCacheExpiration", 3600);
++// Multi-core CPU & Dedicated GPU / Media Process defaults (scaled dynamically by folio-profiles.js)
++pref("layers.gpu-process.enabled", true);
++pref("layers.gpu-process.force-enabled", true);
++pref("gfx.webrender.all", true);
++pref("gfx.canvas.accelerated", true);
++pref("javascript.options.concurrent_compilation", true);
++pref("image.multithreaded_decoding.enabled", true);
++pref("image.multithreaded_decoding.limit", -1);
++pref("media.rdd-process.enabled", true);
++pref("media.decoder.recycle.enabled", true);
++pref("network.http.max-persistent-connections-per-server", 8);

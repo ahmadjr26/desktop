@@ -1,6 +1,6 @@
 --- a/browser/base/content/global-scripts.js
 +++ b/browser/base/content/global-scripts.js
-@@ -20,6 +20,30 @@
+@@ -20,6 +20,34 @@
    Services.scriptloader.loadSubScript("chrome://global/content/editMenuOverlay.js", this);
    Services.scriptloader.loadSubScript("chrome://browser/content/utilityOverlay.js", this);
    Services.scriptloader.loadSubScript("chrome://browser/content/browser-sets.js", this);
@@ -20,6 +20,10 @@
 +  Services.scriptloader.loadSubScript("chrome://browser/content/folio-settings/folio-typing.js", this);
 +  Services.scriptloader.loadSubScript("chrome://browser/content/folio-settings/folio-music.js", this);
 +  Services.scriptloader.loadSubScript("chrome://browser/content/folio-settings/folio-tabs.js", this);
++  Services.scriptloader.loadSubScript("chrome://browser/content/folio-settings/folio-media.js", this);
++  Services.scriptloader.loadSubScript("chrome://browser/content/folio-settings/folio-profiles.js", this);
++  Services.scriptloader.loadSubScript("chrome://browser/content/folio-settings/folio-perf-hud.js", this);
++  Services.scriptloader.loadSubScript("chrome://browser/content/folio-settings/folio-command-hub.js", this);
 +  Services.scriptloader.loadSubScript("chrome://browser/content/folio-settings/folio-actions.js", this);
 +  Services.scriptloader.loadSubScript("chrome://browser/content/folio-settings/folio-containers.js", this);
 +  Services.scriptloader.loadSubScript("chrome://browser/content/folio-settings/folio-keys.js", this);

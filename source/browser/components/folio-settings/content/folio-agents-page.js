@@ -45,6 +45,12 @@ const agentsUi = {
       btn("mghost", r.paused ? "Give back" : "Take over", () => { FolioAgents.pause(!r.paused); if (r.paused) FolioAgents.look({ tab: [...r.tabs].at(-1) }); }), btn("mghost", "Stop", () => FolioAgents.stop())));
     const ol = el("ol", "asteps"); for (const s of r.steps.slice(-5)) ol.append(el("li", null, s.why));
     if (!r.steps.length) ol.append(el("li", null, "Starting…"));
+    if (r.tokens && (r.tokens.prompt || r.tokens.saved || r.tokens.fastPath)) {
+      const used = (r.tokens.prompt || 0) + (r.tokens.completion || 0);
+      const saved = r.tokens.saved || 0;
+      const chip = el("span", "atoken-chip", r.tokens.fastPath ? `0 tokens (fast path · ~${saved.toLocaleString()} saved)` : `${used.toLocaleString()} tok used` + (saved ? ` · ~${saved.toLocaleString()} saved` : ""));
+      box.append(chip);
+    }
     box.append(ol); return box;
   },
   missing() {
@@ -91,7 +97,11 @@ const agentsUi = {
       mk("div", "aform", a.kind === "custom" ? this.field("Website", this.text("input", a.site, v => { a.site = v; }, { type: "url" })) : null, this.field("Thinks with", think), this.field("Signed in with", spaces), this.field("Folder with what to post", folder),
         this.field("What it should know", this.text("textarea", a.about, v => { a.about = v; }, { rows: 4 })), mk("div", "afield", el("span", null, "Posting"), seg)),
       a.reports.length ? el("h2", "mh", "Reports") : null,
-      a.reports.length ? mk("div", "areports", ...a.reports.slice(0, 10).map((r, i) => { const d = mk("details", "areport" + (r.ok ? "" : " bad"), mk("summary", null, el("strong", null, r.task), el("span", "asub", when(r.at))), el("p", null, r.text)); d.open = i === 0; return d; })) : null,
+      a.reports.length ? mk("div", "areports", ...a.reports.slice(0, 10).map((r, i) => {
+        const tok = r.tokens ? (r.tokens.fastPath ? " · 0 tok" : ` · ${((r.tokens.prompt || 0) + (r.tokens.completion || 0)).toLocaleString()} tok`) : "";
+        const d = mk("details", "areport" + (r.ok ? "" : " bad"), mk("summary", null, el("strong", null, r.task), el("span", "asub", when(r.at) + tok)), el("p", null, r.text));
+        d.open = i === 0; return d;
+      })) : null,
       btn("aremove", "Remove this agent", (e) => { const b = e.currentTarget; if (b.dataset.sure) { this.open = null; this.sig = ""; FolioAgents.remove(a.id); } else { b.dataset.sure = "1"; b.textContent = "Press again to remove it and its reports"; } })];
   },
   job(a, j) {

@@ -1,5 +1,8 @@
-# Folio for Windows x86-64, cross-compiled from Linux (2026-11-22; 161 port 2026-11-27). Separate objdir; the Linux build is untouched.
-# Windows SDK + MSVC CRT from Microsoft via xwin (/mnt/ssd/firefox-build/win/winsysroot), MIDL = Wine's widl.
+# Folio for Windows x86-64 (optimized cross-compile & native build config).
+# Supports two CPU targets via FOLIO_CPU_ARCH:
+#   - v2 (default): x86-64-v2 (SSE4.2/POPCNT) — runs cleanly on older laptops too (2011+).
+#   - v3:           x86-64-v3 (AVX2/FMA/BMI) — max speed on modern PCs (Haswell/2014+).
+# Set FOLIO_PGO=1 when doing a full PGO release build (requires profile run).
 ac_add_options --enable-application=browser
 mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/../obj-win-162
 ac_add_options --target=x86_64-pc-windows-msvc
@@ -12,24 +15,42 @@ export MAR_CHANNEL_ID=folio-release
 export ACCEPTED_MAR_CHANNEL_IDS=folio-release
 ac_add_options --disable-debug-symbols
 ac_add_options --disable-bootstrap
+
+# --- Windows Performance Optimizations (matching Linux speed build) ---
+ac_add_options --enable-optimize="-O2"
+ac_add_options --enable-lto=cross
+ac_add_options --enable-rust-simd
+if [ "${FOLIO_PGO:-0}" = "1" ]; then
+  ac_add_options MOZ_PGO=1
+fi
+if [ "${FOLIO_CPU_ARCH:-v2}" = "v3" ]; then
+  export CFLAGS="$CFLAGS -march=x86-64-v3"
+  export CXXFLAGS="$CXXFLAGS -march=x86-64-v3"
+  export RUSTFLAGS="$RUSTFLAGS -C target-cpu=x86-64-v3"
+else
+  export CFLAGS="$CFLAGS -march=x86-64-v2"
+  export CXXFLAGS="$CXXFLAGS -march=x86-64-v2"
+  export RUSTFLAGS="$RUSTFLAGS -C target-cpu=x86-64-v2"
+fi
+export LDFLAGS="$LDFLAGS /opt:ref /opt:icf"
+
+# Linux cross-compile sysroots (skipped automatically when building natively on Windows)
+if [ -d "/mnt/ssd/firefox-build/win/winsysroot" ]; then
+  ac_add_options --with-wasi-sysroot=/mnt/ssd/firefox-build/wasi/wasi-sdk-34.0-x86_64-linux/share/wasi-sysroot
+  export WINSYSROOT=/mnt/ssd/firefox-build/win/winsysroot
+  export MIDL=/usr/bin/widl
+  export AS=/mnt/ssd/firefox-build/win/ml64-wine
+  export FXC=/mnt/ssd/firefox-build/win/fxc2/fxc2/bin/fxc2.exe
+  export WINE=/usr/bin/wine
+  export MOZ_WINDOWS_APP_SDK_DIR=/mnt/ssd/firefox-build/win/winappsdk/winappsdk-x86_64-pc-windows-msvc
+  export MOZ_WINDOWS_RS_DIR=/mnt/ssd/firefox-build/win/crates/windows-0.62.2
+  export MAKENSISU=/mnt/ssd/firefox-build/win/nsis/nsis/bin/makensis
+  ac_add_options 7Z=/usr/bin/7z
+fi
+
 ac_add_options --with-branding=browser/branding/folio
-ac_add_options --with-wasi-sysroot=/mnt/ssd/firefox-build/wasi/wasi-sdk-34.0-x86_64-linux/share/wasi-sysroot
-export WINSYSROOT=/mnt/ssd/firefox-build/win/winsysroot
-export MIDL=/usr/bin/widl
-# MASM: Microsoft's real ml64.exe under Wine (win/ml64-wine). llvm-ml rejected NSS/libffi MASM.
-export AS=/mnt/ssd/firefox-build/win/ml64-wine
-# Shaders: Mozilla's public fxc2.exe (+ d3dcompiler_47.dll), run through the system Wine.
-export FXC=/mnt/ssd/firefox-build/win/fxc2/fxc2/bin/fxc2.exe
-export WINE=/usr/bin/wine
-# Windows App SDK: Mozilla's public toolchain artifact.
-export MOZ_WINDOWS_APP_SDK_DIR=/mnt/ssd/firefox-build/win/winappsdk/winappsdk-x86_64-pc-windows-msvc
-# Source of the windows crate (crates.io), required by the Windows build.
-export MOZ_WINDOWS_RS_DIR=/mnt/ssd/firefox-build/win/crates/windows-0.62.2
 # Folio identity on Windows: folio.exe / Folio folder, and its OWN profile dir (AppData\Roaming\Mozilla\Folio),
 # so it never shares a real Firefox's profiles on the same PC.
 ac_add_options --with-app-name=folio
 ac_add_options --with-app-basename=Folio
-# Installer: Mozilla's own NSIS 3.07 toolchain (public), no system package needed.
-export MAKENSISU=/mnt/ssd/firefox-build/win/nsis/nsis/bin/makensis
-ac_add_options 7Z=/usr/bin/7z   # configure only looks for 7zz; the installer packer needs 7-Zip (2026-11-28)
 # 2026-12-13: UA name "Firefox" is set in browser/moz.configure (imply_option), mozconfig may not set it.

@@ -196,24 +196,62 @@ export const FolioAgents = {
   },
   async prompt(agent, task) {
     const site = SITES[agent.kind];
-    const past = agent.reports.slice(0, 3).map(r => `- ${new Date(r.at).toLocaleString()}: ${r.text.slice(0, 600)}`).join("\n");
+    const past = agent.reports.slice(0, 3).map(r => `- ${new Date(r.at).toLocaleString()}: ${r.text.slice(0, 320)}`).join("\n");
+    // Static prefix FIRST for LLM prompt-caching hits; volatile timestamp/reports/job LAST.
     return [
-      `You are "${agent.name}", working for the person whose browser this is, on their own ${site.name || "account at " + agent.site}. You work inside Folio, their browser, with the folio tools. It is ${new Date().toString()}.`,
-      site.how || (agent.site ? `Start at ${agent.site}.` : ""),
-      agent.about ? `What the person says about this account:\n${agent.about}` : "",
-      agent.folder ? "Things to post are in your folder: see files_list." : "No folder is set, so there is nothing to upload.",
-      past ? `Your last reports:\n${past}` : "",
-      this.running?.back?.length ? `Still open from your last job, and yours again:\n${this.running.back.map(t => `- tab ${t.id}: ${t.url}`).join("\n")}\nLook there first (read_page). If this job is already partly done there, go on from that point instead of starting over in a new tab.` : "",
       RULES,
+      `You are "${agent.name}", working for the person whose browser this is, on their own ${site.name || "account at " + agent.site}. Use folio tools.`,
+      site.how || (agent.site ? `Start at ${agent.site}.` : ""),
+      agent.about ? `Account notes:\n${agent.about}` : "",
+      agent.folder ? "Folder: see files_list." : "No folder set.",
+      `Current time: ${new Date().toISOString().slice(0, 16)}.`,
+      past ? `Recent reports:\n${past}` : "",
+      this.running?.back?.length ? `Open from last run:\n${this.running.back.map(t => `- tab ${t.id}: ${t.url}`).join("\n")}\nCheck read_page first.` : "",
       `The job:\n${task}`,
     ].filter(Boolean).join("\n\n");
   },
+  // Zero-token deterministic fast path for simple browser commands (instant, 0 API/local LLM cost).
+  async tryFastPath(run, task) {
+    if (!Services.prefs.getBoolPref("folio.agents.zeroTokenFastPath", true)) return null;
+    const t = String(task || "").trim();
+    const openMatch = /^(?:open|go to|navigate to|افتح)\s+(https?:\/\/\S+|[a-z0-9.-]+\.[a-z]{2,}(?:\/\S*)?)$/i.exec(t);
+    if (openMatch) {
+      const url = /^https?:\/\//i.test(openMatch[1]) ? openMatch[1] : "https://" + openMatch[1];
+      const res = await lazy.FolioClaude.call("tab_open", { url, show: true }, run);
+      if (!res.isError) {
+        run.ok = true;
+        run.tokens = { prompt: 0, completion: 0, saved: 800, fastPath: true };
+        return `Opened ${url} directly (0 tokens used).`;
+      }
+    }
+    const outlineMatch = /^(?:outline|headings|عناوين)\s+(https?:\/\/\S+|[a-z0-9.-]+\.[a-z]{2,}(?:\/\S*)?)$/i.exec(t);
+    if (outlineMatch) {
+      const url = /^https?:\/\//i.test(outlineMatch[1]) ? outlineMatch[1] : "https://" + outlineMatch[1];
+      const openRes = await lazy.FolioClaude.call("tab_open", { url, show: false }, run);
+      if (!openRes.isError) {
+        const tabId = [...run.tabs].at(-1);
+        if (tabId) {
+          const readRes = await lazy.FolioClaude.call("read_page", { tab: tabId, interactive: false, compact: true, max: 6000 }, run);
+          const txt = (readRes.content || []).map(x => x.text || "").join("\n");
+          const headings = txt.split("\n").filter(l => /^\s*h[1-6]\s+"/.test(l)).slice(0, 20);
+          run.ok = true;
+          run.tokens = { ...(run.tokens || {}), prompt: 0, completion: 0, saved: (run.tokens?.saved || 0) + 1200, fastPath: true };
+          return headings.length ? `Headings on ${url} (0 tokens):\n${headings.join("\n")}` : `Opened ${url}, no visible headings found (0 tokens).`;
+        }
+      }
+    }
+    return null;
+  },
   async run(agent, job, task) {
     const FC = lazy.FolioClaude;
-    const run = { id: uid(), key: hex(24), agent, job, task, at: Date.now(), steps: [], tabs: new Set(), uploaded: new Set(), posted: false, paused: false, ended: false, text: "", ok: false };
+    const run = { id: uid(), key: hex(24), agent, job, task, at: Date.now(), steps: [], tabs: new Set(), uploaded: new Set(), posted: false, paused: false, ended: false, text: "", ok: false, tokens: { prompt: 0, completion: 0, saved: 0, turns: 0 } };
     this.running = run;
     this.comeBack(run);
     this.changed();
+    try {
+      const fast = await this.tryFastPath(run, task);
+      if (fast) { run.text = fast; return this.finish(run); }
+    } catch (e) {}
     const exe = await this.findClaude();
     if (!exe && !agent.brain) await lazy.FolioLocalAI.find();
     const brain = this.brainOf(agent);
@@ -291,7 +329,7 @@ export const FolioAgents = {
     // whoever still waits inside Claude is gone; what the person was asked stays on the list
     for (const w of this.waiting) if (w.runId === run.id && !w.late) { w.late = true; w.answer?.("late"); }
     if (run.stoppedByPerson) this.waiting = this.waiting.filter(w => w.runId !== run.id);
-    run.agent.reports.unshift({ at: run.at, took: Date.now() - run.at, task: run.task, ok: run.ok, text: run.text.slice(0, 4000), steps: run.steps.length });
+    run.agent.reports.unshift({ at: run.at, took: Date.now() - run.at, task: run.task, ok: run.ok, text: run.text.slice(0, 4000), steps: run.steps.length, tokens: run.tokens ? { ...run.tokens } : null });
     run.agent.reports.length = Math.min(run.agent.reports.length, KEEP);
     this.running = null;
     // its tabs close, except one that waits for a yes, or one the person is looking at

@@ -35,6 +35,7 @@
 .abrain { display: grid; gap: 10px; } .abrain-off { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text-2); }
 .afolder { display: flex; align-items: center; gap: 12px; } .apath { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
 .alive, .amiss, .aask { margin: 18px 0; padding: 18px; border-radius: 14px; background: var(--card); border: 1px solid var(--border); }
+.atoken-chip { display: inline-block; margin-top: 10px; padding: 3px 9px; border-radius: 999px; font-size: 12px; font-weight: 550; font-variant-numeric: tabular-nums; color: var(--text-2); background: color-mix(in srgb, var(--accent) 12%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent); }
 .alive-head, .amiss { display: flex; align-items: center; gap: 12px; } .adot { width: 9px; height: 9px; border-radius: 50%; background: #d97757; flex: none; animation: adot 1.4s ease-in-out infinite; } @keyframes adot { 50% { opacity: .3; } }
 .asteps { margin: 14px 0 0; padding: 0; list-style: none; color: var(--text-3); font-size: 14px; line-height: 1.75; } .asteps li:last-child { color: var(--text); }
 .aask { display: flex; gap: 18px; align-items: center; border-color: #d97757; } .aask .apic { width: 240px; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; border-radius: 9px; } .aask-say strong { font-size: 17px; } .abtns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }

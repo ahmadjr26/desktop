@@ -8,6 +8,7 @@
   const P = "folio.seethrough";
   const prefs = Services.prefs;
   const root = document.documentElement;
+  let actorRegistered = false;
   const getInt = (n, d) => prefs.getIntPref(`${P}.${n}`, d);
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
@@ -66,6 +67,7 @@
     root.style.setProperty("--folio-st-accentmix", prefs.getBoolPref(`${P}.accent`, true) ? (light ? "16%" : "22%") : "0%");
 
     // Tell every open page (their processes do not see pref changes).
+    if (on) ensureActor();
     try {
       for (const b of gBrowser.browsers) {
         try { b.browsingContext?.currentWindowGlobal?.getActor("FolioSeeThrough").sendAsyncMessage("Folio:SeeThrough"); } catch (e) { /* page without the actor: about:, chrome, file */ }
@@ -113,16 +115,20 @@
   if (document.readyState === "complete") hookTabs(); // never touch gBrowser before load (lazy getters cache null)
   else window.addEventListener("load", hookTabs, { once: true });
 
-  // Websites: a window actor (no add-on involved) makes big opaque page backgrounds transparent while this is on.
-  try {
-    ChromeUtils.registerWindowActor("FolioSeeThrough", {
-      parent: { esModuleURI: "resource:///modules/FolioSeeThroughParent.sys.mjs" },
-      child: { esModuleURI: "resource:///modules/FolioSeeThroughChild.sys.mjs", events: { DOMContentLoaded: {}, pageshow: {}, fullscreenchange: {} } },
-      allFrames: false,
-      matches: ["http://*/*", "https://*/*", "file://*/*", "moz-extension://*/*", "data:*"], // extension welcome pages, local files and data: pages too (2026-12-01: Proton welcome page = dark text on glass)
-      safeForUntrustedWebProcess: true,  // it only edits its own page's styles and has no parent side to attack
-    });
-  } catch (e) { /* another window registered it already */ }
+  // Websites: register the window actor ONLY when see-through is actually active (saves RAM/CPU in every tab when off).
+  function ensureActor() {
+    if (actorRegistered) return;
+    actorRegistered = true;
+    try {
+      ChromeUtils.registerWindowActor("FolioSeeThrough", {
+        parent: { esModuleURI: "resource:///modules/FolioSeeThroughParent.sys.mjs" },
+        child: { esModuleURI: "resource:///modules/FolioSeeThroughChild.sys.mjs", events: { DOMContentLoaded: {}, pageshow: {}, fullscreenchange: {} } },
+        allFrames: false,
+        matches: ["http://*/*", "https://*/*", "file://*/*", "moz-extension://*/*", "data:*"], // extension welcome pages, local files and data: pages too (2026-12-01: Proton welcome page = dark text on glass)
+        safeForUntrustedWebProcess: true,  // it only edits its own page's styles and has no parent side to attack
+      });
+    } catch (e) { /* another window registered it already */ }
+  }
 
   const observer = { observe: () => apply() };
   prefs.addObserver(P, observer);
